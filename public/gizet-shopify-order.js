@@ -1,6 +1,10 @@
 (function () {
   var API = 'https://checkout.gizet.co/api/gizet/draft-order';
   var CONFIRM_BASE = 'https://checkout.gizet.co';
+  var BANK_NAME = 'Commercial Bank of Ethiopia (CBE)';
+  var ACCOUNT_NAME = 'Natnael Mikias Endale';
+  var ACCOUNT_NUMBER = '1000391353461';
+  var DEPOSIT_RATE = 0.5;
   var KEYS = ['utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_id','fbclid','gclid','ttclid','msclkid'];
   var PREFIX = 'gizet_attr_';
   var activeButton = null;
@@ -17,11 +21,15 @@
   function closeModal(){ var m=document.querySelector('.gizet-order-modal'); if(m){ m.classList.remove('is-open'); document.documentElement.classList.remove('gizet-order-lock'); } }
   function showError(msg){ var e=document.querySelector('.gizet-error'); if(e){ e.textContent=msg; e.hidden=false; } }
   function clearError(){ var e=document.querySelector('.gizet-error'); if(e){ e.textContent=''; e.hidden=true; } }
+  function money(v){ var n=Number(v||0); return 'ETB ' + Math.ceil(n).toLocaleString(); }
+  function copyText(value, btn){ try{ navigator.clipboard.writeText(value); if(btn){ var old=btn.textContent; btn.textContent='ተቀድቷል'; setTimeout(function(){btn.textContent=old;},1200); } }catch(e){} }
 
   function ensureModal(){
     if(document.querySelector('.gizet-order-modal')) return;
-    document.body.insertAdjacentHTML('beforeend', '<div class="gizet-order-modal" aria-hidden="true"><div class="gizet-order-backdrop" data-gizet-close></div><div class="gizet-order-sheet" role="dialog" aria-modal="true"><button type="button" class="gizet-order-close" data-gizet-close>×</button><div class="gizet-order-head"><div class="gizet-kicker">Gizet</div><h2>ትዕዛዝዎን ያረጋግጡ</h2><p>እቃው፣ አድራሻዎ እና የማስታወቂያ መረጃ አብረው ይመዘገባሉ።</p></div><div class="gizet-order-grid"><div class="gizet-summary-card"><img class="gizet-summary-img" alt=""><div class="gizet-summary-info"><div class="gizet-summary-title"></div><div class="gizet-summary-variant"></div><div class="gizet-summary-price"></div><div class="gizet-summary-line">ብዛት: <strong data-gizet-qty>1</strong></div></div></div><form class="gizet-order-form"><div class="gizet-fields-two"><label>ሙሉ ስም<input required name="customer_name" placeholder="ሙሉ ስም"></label><label>ስልክ ቁጥር<input required name="phone" placeholder="09..."></label></div><div class="gizet-fields-two"><label>ተጨማሪ ስልክ<input name="second_phone" placeholder="ካለ"></label><label>የመድረሻ ቦታ<select name="delivery_type" required><option value="Addis Ababa">አዲስ አበባ</option><option value="Outside Addis">ከአዲስ አበባ ውጭ</option></select></label></div><div class="gizet-fields-two"><label>ከተማ / አካባቢ<input required name="city_area" placeholder="ቦሌ፣ CMC፣ አዳማ..."></label><label>መለያ ቦታ<input name="landmark" placeholder="አጠገብ / ፊት ለፊት..."></label></div><label>ትክክለኛ አድራሻ<textarea required name="address" placeholder="አካባቢ፣ ህንፃ፣ ፎቅ፣ የቤት ቁጥር..."></textarea></label><label>ተጨማሪ ማስታወሻ<textarea name="order_note" placeholder="ሳይዝ/ቀለም፣ የሚመች የመደወያ ሰዓት..."></textarea></label><div class="gizet-tracking-box"><strong>የማስታወቂያ መከታተያ</strong><span data-gizet-tracking-status></span></div><div class="gizet-error" hidden></div><button type="submit" class="gizet-submit">ትዕዛዝ አስገባ</button></form><div class="gizet-success" hidden><div class="gizet-success-icon">✓</div><h3>ትዕዛዝዎ ተመዝግቧል</h3><p>የሽያጭ ቡድናችን በቅርቡ ይደውልልዎታል።</p><div class="gizet-success-box"><span>የትዕዛዝ ቁጥር</span><strong data-gizet-order-number>—</strong></div><a class="gizet-pay-link" href="#" target="_blank" rel="noopener" hidden>የክፍያ ማረጋገጫ ይላኩ</a><button type="button" class="gizet-continue" data-gizet-close>ገበያ መቀጠል</button></div></div></div></div>');
+    document.body.insertAdjacentHTML('beforeend', '<div class="gizet-order-modal" aria-hidden="true"><div class="gizet-order-backdrop" data-gizet-close></div><div class="gizet-order-sheet" role="dialog" aria-modal="true"><button type="button" class="gizet-order-close" data-gizet-close>×</button><div class="gizet-order-head"><div class="gizet-kicker">Gizet</div><h2>ትዕዛዝዎን ያረጋግጡ</h2><p>እቃው፣ አድራሻዎ እና የማስታወቂያ መረጃ አብረው ይመዘገባሉ።</p></div><div class="gizet-order-grid"><div class="gizet-summary-card"><img class="gizet-summary-img" alt=""><div class="gizet-summary-info"><div class="gizet-summary-title"></div><div class="gizet-summary-variant"></div><div class="gizet-summary-price"></div><div class="gizet-summary-line">ብዛት: <strong data-gizet-qty>1</strong></div></div></div><form class="gizet-order-form"><div class="gizet-fields-two"><label>ሙሉ ስም<input required name="customer_name" placeholder="ሙሉ ስም"></label><label>ስልክ ቁጥር<input required name="phone" placeholder="09..."></label></div><div class="gizet-fields-two"><label>ተጨማሪ ስልክ<input name="second_phone" placeholder="ካለ"></label><label>የመድረሻ ቦታ<select name="delivery_type" required><option value="Addis Ababa">አዲስ አበባ</option><option value="Outside Addis">ከአዲስ አበባ ውጭ</option></select></label></div><div class="gizet-fields-two"><label>ከተማ / አካባቢ<input required name="city_area" placeholder="ቦሌ፣ CMC፣ አዳማ..."></label><label>መለያ ቦታ<input name="landmark" placeholder="አጠገብ / ፊት ለፊት..."></label></div><label>ትክክለኛ አድራሻ<textarea required name="address" placeholder="አካባቢ፣ ህንፃ፣ ፎቅ፣ የቤት ቁጥር..."></textarea></label><label>ተጨማሪ ማስታወሻ<textarea name="order_note" placeholder="ሳይዝ/ቀለም፣ የሚመች የመደወያ ሰዓት..."></textarea></label><div class="gizet-tracking-box"><strong>የማስታወቂያ መከታተያ</strong><span data-gizet-tracking-status></span></div><div class="gizet-error" hidden></div><button type="submit" class="gizet-submit">ትዕዛዝ አስገባ</button></form><div class="gizet-success" hidden><div class="gizet-success-icon">✓</div><h3>ትዕዛዝዎ ተመዝግቧል</h3><p>ትዕዛዝዎን ለማስጀመር 50% ቅድመ ክፍያ ይላኩ። ክፍያ ከላኩ በኋላ ስክሪንሾት ያስገቡ።</p><div class="gizet-success-box"><span>የትዕዛዝ ቁጥር</span><strong data-gizet-order-number>—</strong></div><div class="gizet-success-box"><span>የሚላክ ቅድመ ክፍያ</span><strong data-gizet-deposit-amount>ETB —</strong></div><div class="gizet-success-box"><span>የባንክ መረጃ</span><strong>'+BANK_NAME+'</strong><div style="font-size:13px;color:#5B7472;margin-top:6px">Account Name: '+ACCOUNT_NAME+'</div><div style="font-size:20px;color:#1A7A4A;font-weight:950;margin-top:4px" data-gizet-account-number>'+ACCOUNT_NUMBER+'</div><button type="button" class="gizet-copy-account">አካውንት ቁጥር ኮፒ አድርግ</button></div><a class="gizet-pay-link" href="#" target="_blank" rel="noopener" hidden>ስክሪንሾት ያስገቡ</a><button type="button" class="gizet-continue" data-gizet-close>ገበያ መቀጠል</button></div></div></div></div>');
     document.querySelector('.gizet-order-form').addEventListener('submit', submitOrder);
+    var copyBtn=document.querySelector('.gizet-copy-account');
+    if(copyBtn) copyBtn.addEventListener('click', function(){ copyText(ACCOUNT_NUMBER, copyBtn); });
   }
 
   function openModal(btn){
@@ -58,6 +66,8 @@
       if(typeof fbq==='function') fbq('track','Lead',{currency:'ETB'});
       form.hidden=true;
       document.querySelector('[data-gizet-order-number]').textContent=data.orderNumber||'—';
+      var total=Number(data.totalPrice||0);
+      document.querySelector('[data-gizet-deposit-amount]').textContent=money(total*DEPOSIT_RATE);
       var link=document.querySelector('.gizet-pay-link');
       if(link && data.confirmUrl){ link.href=CONFIRM_BASE+data.confirmUrl; link.hidden=false; }
       document.querySelector('.gizet-success').hidden=false;
