@@ -3,6 +3,19 @@ export const dynamic = 'force-dynamic'
 import { getShopifyToken } from '../../../lib/shopifyToken'
 
 const GIZET_DB_ID = '32b16f746a51809eb396fc634b0e528b'
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+}
+
+function json(data, init = {}) {
+  return Response.json(data, { ...init, headers: { ...corsHeaders, ...(init.headers || {}) } })
+}
+
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: corsHeaders })
+}
 
 async function createNotionRow({ orderNumber, fullName, phone, totalPrice, utmNote, callBy, token }) {
   const properties = {
@@ -40,7 +53,7 @@ export async function POST(request) {
   try {
     SHOPIFY_TOKEN = await getShopifyToken()
   } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 })
+    return json({ error: err.message }, { status: 500 })
   }
 
   const body = await request.json()
@@ -54,26 +67,54 @@ export async function POST(request) {
     utm_campaign,
     utm_content,
     utm_term,
+    utm_id,
+    fbclid,
+    gclid,
+    ttclid,
+    msclkid,
+    landing_page,
+    product_page,
+    referrer,
   } = body
 
-  // Build note_attributes with UTMs
   const noteAttributes = []
-  if (utm_source)   noteAttributes.push({ name: 'utm_source',   value: utm_source })
-  if (utm_medium)   noteAttributes.push({ name: 'utm_medium',   value: utm_medium })
-  if (utm_campaign) noteAttributes.push({ name: 'utm_campaign', value: utm_campaign })
-  if (utm_content)  noteAttributes.push({ name: 'utm_content',  value: utm_content })
-  if (utm_term)     noteAttributes.push({ name: 'utm_term',     value: utm_term })
+  const addAttr = (name, value) => {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      noteAttributes.push({ name, value: String(value) })
+    }
+  }
 
-  // Build UTM tag string for easy filtering in Shopify
-  const utmTag = utm_source ? `utm:${utm_source}` : ''
-  const campaignTag = utm_campaign ? `campaign:${utm_campaign}` : ''
-  const tags = [utmTag, campaignTag].filter(Boolean).join(', ')
+  addAttr('utm_source', utm_source)
+  addAttr('utm_medium', utm_medium)
+  addAttr('utm_campaign', utm_campaign)
+  addAttr('utm_content', utm_content)
+  addAttr('utm_term', utm_term)
+  addAttr('utm_id', utm_id)
+  addAttr('fbclid', fbclid)
+  addAttr('gclid', gclid)
+  addAttr('ttclid', ttclid)
+  addAttr('msclkid', msclkid)
+  addAttr('landing_page', landing_page)
+  addAttr('product_page', product_page)
+  addAttr('referrer', referrer)
+  addAttr('order_note', noteExtra)
+
+  const tags = [
+    utm_source ? `utm:${utm_source}` : '',
+    utm_campaign ? `campaign:${utm_campaign}` : '',
+    'gizet-one-page-form',
+  ].filter(Boolean).join(', ')
+
+  const noteLines = [
+    noteExtra,
+    ...noteAttributes.map(a => `${a.name}: ${a.value}`),
+  ].filter(Boolean)
 
   const draftOrder = {
     line_items: lineItems || [],
     note_attributes: noteAttributes,
     tags,
-    note: noteAttributes.map(a => `${a.name}: ${a.value}`).join(' | '),
+    note: noteLines.join(' | '),
   }
 
   if (customer) {
@@ -83,11 +124,12 @@ export async function POST(request) {
       phone:      customer.phone      || '',
       email:      customer.email      || '',
     }
-    // Billing address ensures name shows in Shopify draft order list
     draftOrder.billing_address = {
       first_name: customer.first_name || '',
       last_name:  customer.last_name  || '',
       phone:      customer.phone      || '',
+      address1:   shippingAddress?.address1 || '',
+      address2:   shippingAddress?.address2 || '',
       city:       shippingAddress?.city || 'Addis Ababa',
       country:    'Ethiopia',
       country_code: 'ET',
@@ -96,6 +138,8 @@ export async function POST(request) {
       first_name: customer.first_name || '',
       last_name:  customer.last_name  || '',
       phone:      customer.phone      || '',
+      address1:   shippingAddress?.address1 || '',
+      address2:   shippingAddress?.address2 || '',
       city:       shippingAddress?.city || 'Addis Ababa',
       country:    'Ethiopia',
       country_code: 'ET',
@@ -113,18 +157,19 @@ export async function POST(request) {
 
   if (!res.ok) {
     const err = await res.text()
-    return Response.json({ error: err }, { status: res.status })
+    return json({ error: err }, { status: res.status })
   }
 
   const data = await res.json()
   const order = data.draft_order
 
-  // Create Notion row immediately (Call By = now + 40 min)
   if (NOTION_TOKEN) {
     const utmNote = [
       utm_source   && `utm_source: ${utm_source}`,
       utm_medium   && `utm_medium: ${utm_medium}`,
       utm_campaign && `utm_campaign: ${utm_campaign}`,
+      utm_content  && `utm_content: ${utm_content}`,
+      fbclid       && `fbclid: ${fbclid}`,
       noteExtra,
     ].filter(Boolean).join(' | ')
 
@@ -143,14 +188,12 @@ export async function POST(request) {
     })
   }
 
-  // Return what pay-confirm.html needs as URL params
-  return Response.json({
+  return json({
     success: true,
     orderId: order.id,
-    orderNumber: order.name,          // e.g. #D1
+    orderNumber: order.name,
     totalPrice: order.total_price,
     phone: customer?.phone || '',
-    // Ready-built redirect URL for pay-confirm.html
     confirmUrl: `/pay-confirm.html`
       + `?order=${encodeURIComponent(order.name)}`
       + `&amount=${encodeURIComponent(order.total_price)}`
