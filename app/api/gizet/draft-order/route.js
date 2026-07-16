@@ -25,6 +25,57 @@ function customerFullName(customer) {
   return `${cleanText(customer?.first_name)} ${cleanText(customer?.last_name)}`.trim()
 }
 
+function tagList(value) {
+  return cleanText(value).toLowerCase().split(',').map(tag => tag.trim()).filter(Boolean)
+}
+
+function includesAny(values, expected) {
+  return expected.some(item => values.includes(item))
+}
+
+function paymentPolicy({ deliveryType, paymentPreference, customerRecord, riskSignals }) {
+  const customerTags = tagList(customerRecord?.tags)
+  const productSignals = (Array.isArray(riskSignals) ? riskSignals : [])
+    .map(value => cleanText(value).toLowerCase())
+    .filter(Boolean)
+  const blocked = includesAny(customerTags, ['gizet-blocked', 'gizet-cod-blocked', 'failed-delivery-block'])
+  const trusted = Number(customerRecord?.orders_count || 0) > 0
+    || includesAny(customerTags, ['gizet-cod-approved', 'trusted-customer', 'repeat-customer'])
+  const risky = includesAny(productSignals, ['deposit-required', 'high-risk', 'no-cod', 'prepaid-only'])
+
+  if (deliveryType === 'outside') {
+    return { mode: 'prepaid', reason: 'Outside Addis orders are paid before shipping.', trusted, blocked }
+  }
+  if (blocked) {
+    return { mode: 'prepaid', reason: 'Pay on Delivery is unavailable for this account.', trusted, blocked }
+  }
+  if (paymentPreference === 'prepaid') {
+    return { mode: 'prepaid', reason: 'Customer selected Pay now.', trusted, blocked }
+  }
+  if (risky) {
+    return { mode: 'deposit', reason: 'A deposit is required for this item before dispatch.', trusted, blocked }
+  }
+  return {
+    mode: 'cod',
+    reason: trusted ? 'Pay on Delivery approved for a returning customer.' : 'Gizet will call to confirm before dispatch.',
+    trusted,
+    blocked,
+  }
+}
+
+function paymentAmounts(mode, totalPrice) {
+  const total = Number(totalPrice || 0)
+  if (mode === 'cod') return { dueNow: 0, remaining: total }
+  if (mode === 'prepaid') return { dueNow: total, remaining: 0 }
+
+  const configuredRate = Number(process.env.GIZET_DEPOSIT_RATE || 0.2)
+  const rate = Number.isFinite(configuredRate) ? Math.min(1, Math.max(0.05, configuredRate)) : 0.2
+  const configuredMinimum = Number(process.env.GIZET_MIN_DEPOSIT || 500)
+  const minimum = Number.isFinite(configuredMinimum) ? Math.max(0, configuredMinimum) : 500
+  const dueNow = Math.min(total, Math.ceil(Math.max(total * rate, minimum) / 10) * 10)
+  return { dueNow, remaining: Math.max(0, total - dueNow), depositRate: rate }
+}
+
 function shopifyAddress(customer, shippingAddress) {
   return {
     first_name: cleanText(customer?.first_name),
@@ -58,10 +109,10 @@ async function findCustomerByPhone({ store, token, phone }) {
   return data.customers?.[0] || null
 }
 
-async function createCustomerIfNeeded({ store, token, customer, shippingAddress }) {
+async function createCustomerIfNeeded({ store, token, customer, shippingAddress, existingCustomer }) {
   const phone = cleanText(customer?.phone)
   const email = cleanText(customer?.email)
-  const existing = await findCustomerByPhone({ store, token, phone })
+  const existing = existingCustomer || await findCustomerByPhone({ store, token, phone })
   if (existing?.id) return existing
 
   const payloadCustomer = {
@@ -144,7 +195,22 @@ export async function POST(request) {
     landing_page,
     product_page,
     referrer,
+    deliveryType = 'inside',
+    paymentPreference = 'cod',
+    riskSignals = [],
   } = body
+
+  const existingCustomer = await findCustomerByPhone({
+    store: SHOPIFY_STORE,
+    token: SHOPIFY_TOKEN,
+    phone: cleanText(customer?.phone),
+  })
+  const policy = paymentPolicy({
+    deliveryType,
+    paymentPreference,
+    customerRecord: existingCustomer,
+    riskSignals,
+  })
 
   const noteAttributes = []
   const addAttr = (name, value) => {
@@ -173,11 +239,17 @@ export async function POST(request) {
   addAttr('product_page', product_page)
   addAttr('referrer', referrer)
   addAttr('order_note', noteExtra)
+  addAttr('delivery_type', deliveryType)
+  addAttr('payment_mode', policy.mode)
+  addAttr('payment_rule', policy.reason)
+  addAttr('customer_trust', policy.trusted ? 'returning_or_approved' : 'new_or_unverified')
 
   const tags = [
     utm_source ? `utm:${utm_source}` : '',
     utm_campaign ? `campaign:${utm_campaign}` : '',
     'gizet-one-page-form',
+    `payment:${policy.mode}`,
+    policy.trusted ? 'gizet-returning-customer' : 'gizet-confirmation-call',
   ].filter(Boolean).join(', ')
 
   const noteLines = [
@@ -204,6 +276,7 @@ export async function POST(request) {
       token: SHOPIFY_TOKEN,
       customer,
       shippingAddress,
+      existingCustomer,
     })
 
     if (existingOrNewCustomer?.id) {
@@ -233,6 +306,32 @@ export async function POST(request) {
 
   const data = await res.json()
   const order = data.draft_order
+  const amounts = paymentAmounts(policy.mode, order.total_price)
+
+  const paymentAttributes = [
+    ...noteAttributes,
+    { name: 'amount_due_now', value: String(amounts.dueNow) },
+    { name: 'remaining_balance', value: String(amounts.remaining) },
+    { name: 'confirmation_required', value: policy.mode === 'cod' && !policy.trusted ? 'yes' : 'no' },
+  ]
+
+  await shopifyAdmin(SHOPIFY_STORE, SHOPIFY_TOKEN, `/draft_orders/${order.id}.json`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      draft_order: {
+        id: order.id,
+        note_attributes: paymentAttributes,
+        tags,
+        note: [
+          ...noteLines,
+          `Payment mode: ${policy.mode}`,
+          `Due now: ${amounts.dueNow} ETB`,
+          `Remaining: ${amounts.remaining} ETB`,
+          `Payment rule: ${policy.reason}`,
+        ].join(' | '),
+      },
+    }),
+  })
 
   if (NOTION_TOKEN) {
     const utmNote = [
@@ -261,6 +360,16 @@ export async function POST(request) {
     orderNumber: order.name,
     totalPrice: order.total_price,
     phone: customer?.phone || '',
+    payment: {
+      mode: policy.mode,
+      dueNow: amounts.dueNow,
+      remaining: amounts.remaining,
+      total: Number(order.total_price || 0),
+      requiresReceipt: policy.mode !== 'cod',
+      confirmationRequired: policy.mode === 'cod' && !policy.trusted,
+      trustedCustomer: policy.trusted,
+      reason: policy.reason,
+    },
     confirmUrl: `/pay-confirm.html`
       + `?order=${encodeURIComponent(order.name)}`
       + `&amount=${encodeURIComponent(order.total_price)}`
