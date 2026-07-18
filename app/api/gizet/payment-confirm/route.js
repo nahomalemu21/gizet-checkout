@@ -3,6 +3,16 @@ export const dynamic = 'force-dynamic'
 import { getShopifyToken } from '../../../lib/shopifyToken'
 
 const GIZET_DB_ID = '32b16f746a51809eb396fc634b0e528b'
+const MAX_RECEIPT_BYTES = 4 * 1024 * 1024
+const RECEIPT_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'application/pdf',
+])
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -69,14 +79,20 @@ async function attachReceiptToDraftOrder({ orderId, receiptUrl, paymentMode, amo
 async function uploadToCloudinary(file) {
   const CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME
   const UPLOAD_PRESET = process.env.CLOUDINARY_UPLOAD_PRESET
-  if (!CLOUD_NAME || !UPLOAD_PRESET) return null
+  if (!CLOUD_NAME || !UPLOAD_PRESET) {
+    throw new Error('Receipt storage is not configured. Please contact Gizet support.')
+  }
 
-  const arrayBuffer = await file.arrayBuffer()
-  const base64 = Buffer.from(arrayBuffer).toString('base64')
-  const dataUri = `data:${file.type};base64,${base64}`
+  if (!RECEIPT_TYPES.has(file.type)) {
+    throw new Error('Please upload a JPG, PNG, WEBP, HEIC, GIF, or PDF receipt.')
+  }
+  if (!file.size) throw new Error('The selected receipt is empty.')
+  if (file.size > MAX_RECEIPT_BYTES) {
+    throw new Error('The receipt is too large. Please upload a file smaller than 4 MB.')
+  }
 
   const fd = new FormData()
-  fd.append('file', dataUri)
+  fd.append('file', file, file.name || `gizet-receipt-${Date.now()}`)
   fd.append('upload_preset', UPLOAD_PRESET)
   fd.append('folder', 'gizet-receipts')
 
@@ -85,8 +101,10 @@ async function uploadToCloudinary(file) {
     body: fd,
   })
 
-  if (!res.ok) return null
-  const data = await res.json()
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || !data.secure_url) {
+    throw new Error(data?.error?.message || 'The receipt could not be stored. Please try again.')
+  }
   return data.secure_url
 }
 
@@ -191,7 +209,7 @@ export async function POST(request) {
       return json({ error: 'receipt file is required' }, { status: 400 })
     }
 
-    // Upload receipt (returns null if Cloudinary not configured yet)
+    // Never confirm an upload unless Cloudinary returned a permanent receipt URL.
     const receiptUrl = await uploadToCloudinary(file)
 
     // Try to find the existing Notion row Make created
