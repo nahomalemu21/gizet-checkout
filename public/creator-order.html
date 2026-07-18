@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="am">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Creator order — Gizet</title>
+  <script>
+    !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+    n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;
+    n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;
+    t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,
+    document,'script','https://connect.facebook.net/en_US/fbevents.js');
+    fbq('init', '2097092354473622');
+    fbq('track', 'PageView');
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: #f6fbf8; color: #10302e; font-family: Inter, Arial, sans-serif; }
+    header { padding: 18px 24px; background: #fff; border-bottom: 1px solid #d9eadf; font-size: 22px; font-weight: 900; color: #1a7a4a; }
+    main { min-height: calc(100vh - 65px); display: grid; place-items: center; padding: 24px; }
+    #gizet-checkout-status { max-width: 520px; padding: 22px; background: #fff; border: 1px solid #d9eadf; border-radius: 16px; text-align: center; font-weight: 800; }
+    #gizet-checkout-status.error { color: #a32121; border-color: #efbcbc; }
+  </style>
+</head>
+<body>
+  <header>Gizet</header>
+  <main>
+    <div id="gizet-checkout-status">Loading your Gizet order…</div>
+  </main>
+  <script src="/gizet-onepage-checkout.js"></script>
+  <script src="/gizet-creator-checkout.js"></script>
+</body>
+</html>

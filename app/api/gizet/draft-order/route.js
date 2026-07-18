@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { getShopifyToken } from '../../../lib/shopifyToken'
 
 const GIZET_DB_ID = '32b16f746a51809eb396fc634b0e528b'
+const OUTSIDE_ADDIS_DELIVERY_FEE = 800
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -170,6 +171,71 @@ async function shopifyAdmin(store, token, path, options = {}) {
   })
 }
 
+function variantNumericId(value) {
+  return cleanText(value).split('/').pop()
+}
+
+async function verifyShopifyLineItems({ store, token, lineItems }) {
+  if (!Array.isArray(lineItems) || lineItems.length === 0) {
+    throw new Error('At least one Shopify variant is required.')
+  }
+
+  const quantities = new Map()
+  for (const item of lineItems) {
+    const variantId = variantNumericId(item?.variant_id ?? item?.variantId)
+    const quantity = Math.floor(Number(item?.quantity))
+    if (!/^\d+$/.test(variantId) || !Number.isFinite(quantity) || quantity < 1 || quantity > 99) {
+      throw new Error('The cart contains an invalid Shopify variant or quantity.')
+    }
+    quantities.set(variantId, (quantities.get(variantId) || 0) + quantity)
+  }
+  if (quantities.size > 50) throw new Error('The cart contains too many different products.')
+
+  const ids = [...quantities.keys()].map(id => `gid://shopify/ProductVariant/${id}`)
+  const response = await shopifyAdmin(store, token, '/graphql.json', {
+    method: 'POST',
+    body: JSON.stringify({
+      query: `query VerifyGizetCheckoutVariants($ids: [ID!]!) {
+        nodes(ids: $ids) {
+          ... on ProductVariant {
+            id
+            price
+            inventoryPolicy
+            inventoryQuantity
+            inventoryItem { tracked }
+            product { title status }
+          }
+        }
+      }`,
+      variables: { ids },
+    }),
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok || payload.errors?.length) {
+    throw new Error(payload.errors?.map(error => error.message).join(' · ') || 'Shopify could not verify this cart.')
+  }
+
+  const variants = new Map((payload.data?.nodes || []).filter(Boolean).map(variant => [variantNumericId(variant.id), variant]))
+  const verified = []
+  let authoritativeSubtotal = 0
+  for (const [variantId, quantity] of quantities) {
+    const variant = variants.get(variantId)
+    const available = variant
+      && variant.product?.status === 'ACTIVE'
+      && (!variant.inventoryItem?.tracked
+        || Number(variant.inventoryQuantity || 0) > 0
+        || variant.inventoryPolicy === 'CONTINUE')
+    if (!available) throw new Error('One or more products are no longer available.')
+
+    const price = Number(variant.price)
+    if (!Number.isFinite(price) || price < 0) throw new Error('Shopify returned an invalid product price.')
+    authoritativeSubtotal += price * quantity
+    verified.push({ variant_id: Number(variantId), quantity })
+  }
+
+  return { lineItems: verified, authoritativeSubtotal }
+}
+
 async function findCustomerByPhone({ store, token, phone }) {
   if (!phone) return null
   const query = encodeURIComponent(`phone:${phone}`)
@@ -269,7 +335,30 @@ export async function POST(request) {
     paymentPreference = 'cod',
     riskSignals = [],
     metaTracking = {},
+    affiliateCreatorId,
+    affiliateCreatorHandle,
+    affiliateClickId,
+    affiliateSource,
+    discountCode,
   } = body
+
+  const effectiveDeliveryType = cleanText(deliveryType).toLowerCase() === 'outside' ? 'outside' : 'inside'
+  const effectivePaymentPreference = cleanText(paymentPreference).toLowerCase() === 'prepaid' ? 'prepaid' : 'cod'
+  let verifiedCart
+  try {
+    verifiedCart = await verifyShopifyLineItems({ store: SHOPIFY_STORE, token: SHOPIFY_TOKEN, lineItems })
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : 'The cart could not be verified.' }, { status: 400 })
+  }
+
+  const draftLineItems = [...verifiedCart.lineItems]
+  if (effectiveDeliveryType === 'outside') {
+    draftLineItems.push({
+      title: 'Outside Addis delivery fee',
+      price: String(OUTSIDE_ADDIS_DELIVERY_FEE),
+      quantity: 1,
+    })
+  }
 
   const existingCustomer = await findCustomerByPhone({
     store: SHOPIFY_STORE,
@@ -277,8 +366,8 @@ export async function POST(request) {
     phone: cleanText(customer?.phone),
   })
   const policy = paymentPolicy({
-    deliveryType,
-    paymentPreference,
+    deliveryType: effectiveDeliveryType,
+    paymentPreference: effectivePaymentPreference,
     customerRecord: existingCustomer,
     riskSignals,
   })
@@ -302,6 +391,11 @@ export async function POST(request) {
   addAttr('utm_content', utm_content)
   addAttr('utm_term', utm_term)
   addAttr('utm_id', utm_id)
+  addAttr('affiliate_creator_id', affiliateCreatorId)
+  addAttr('affiliate_creator_handle', affiliateCreatorHandle)
+  addAttr('affiliate_click_id', affiliateClickId)
+  addAttr('affiliate_source', affiliateSource)
+  addAttr('discount_code', discountCode)
   addAttr('fbclid', fbclid)
   addAttr('gclid', gclid)
   addAttr('ttclid', ttclid)
@@ -310,7 +404,7 @@ export async function POST(request) {
   addAttr('product_page', product_page)
   addAttr('referrer', referrer)
   addAttr('order_note', noteExtra)
-  addAttr('delivery_type', deliveryType)
+  addAttr('delivery_type', effectiveDeliveryType)
   addAttr('payment_mode', policy.mode)
   addAttr('payment_rule', policy.reason)
   addAttr('customer_trust', policy.trusted ? 'returning_or_approved' : 'new_or_unverified')
@@ -318,10 +412,13 @@ export async function POST(request) {
   addAttr('ad_id', metaTracking?.adId)
   addAttr('adset_id', metaTracking?.adsetId)
   addAttr('campaign_id', metaTracking?.campaignId)
+  addAttr('fbp', metaTracking?.fbp)
+  addAttr('fbc', metaTracking?.fbc)
 
   const tags = [
     utm_source ? `utm:${utm_source}` : '',
     utm_campaign ? `campaign:${utm_campaign}` : '',
+    affiliateCreatorHandle ? `creator:${affiliateCreatorHandle}` : '',
     'gizet-one-page-form',
     `payment:${policy.mode}`,
     policy.trusted ? 'gizet-returning-customer' : 'gizet-confirmation-call',
@@ -339,7 +436,7 @@ export async function POST(request) {
   ].filter(Boolean)
 
   const draftOrder = {
-    line_items: lineItems || [],
+    line_items: draftLineItems,
     note_attributes: noteAttributes,
     tags,
     note: noteLines.join(' | '),
@@ -414,7 +511,7 @@ export async function POST(request) {
       request,
       order,
       customer,
-      lineItems,
+      lineItems: verifiedCart.lineItems,
       tracking: {
         ...metaTracking,
         landingPage: landing_page,
