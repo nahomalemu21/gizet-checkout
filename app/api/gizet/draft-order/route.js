@@ -1,5 +1,6 @@
 export const dynamic = 'force-dynamic'
 
+import { createHash } from 'node:crypto'
 import { getShopifyToken } from '../../../lib/shopifyToken'
 
 const GIZET_DB_ID = '32b16f746a51809eb396fc634b0e528b'
@@ -23,6 +24,75 @@ function cleanText(value) {
 
 function customerFullName(customer) {
   return `${cleanText(customer?.first_name)} ${cleanText(customer?.last_name)}`.trim()
+}
+
+function sha256(value) {
+  return createHash('sha256').update(String(value)).digest('hex')
+}
+
+function normalizedPhone(value) {
+  let phone = cleanText(value).replace(/\D/g, '')
+  if (phone.startsWith('0')) phone = `251${phone.slice(1)}`
+  else if (phone.length === 9) phone = `251${phone}`
+  return phone
+}
+
+function requestIp(request) {
+  return cleanText(request.headers.get('x-forwarded-for')).split(',')[0].trim()
+    || cleanText(request.headers.get('x-real-ip'))
+}
+
+async function sendMetaLead({ request, order, customer, lineItems, tracking }) {
+  const pixelId = process.env.META_PIXEL_ID
+  const token = process.env.META_CAPI_ACCESS_TOKEN
+  if (!pixelId || !token) return { sent: false, reason: 'not_configured' }
+
+  const phone = normalizedPhone(customer?.phone)
+  const eventId = cleanText(tracking?.eventId) || `gizet_lead_${order.id}_${Date.now()}`
+  const userData = {}
+  if (phone) userData.ph = [sha256(phone)]
+  if (tracking?.fbp) userData.fbp = cleanText(tracking.fbp)
+  if (tracking?.fbc) userData.fbc = cleanText(tracking.fbc)
+  const ip = requestIp(request)
+  if (ip) userData.client_ip_address = ip
+  const userAgent = cleanText(tracking?.userAgent) || cleanText(request.headers.get('user-agent'))
+  if (userAgent) userData.client_user_agent = userAgent
+
+  const items = Array.isArray(lineItems) ? lineItems : []
+  const event = {
+    event_name: 'Lead',
+    event_time: Math.floor(Date.now() / 1000),
+    event_id: eventId,
+    event_source_url: cleanText(tracking?.eventSourceUrl) || cleanText(tracking?.landingPage),
+    action_source: 'website',
+    user_data: userData,
+    custom_data: {
+      currency: 'ETB',
+      value: Number(order.total_price || 0),
+      order_id: order.name,
+      content_type: 'product',
+      content_ids: items.map(item => cleanText(item.variant_id)).filter(Boolean),
+      num_items: items.reduce((sum, item) => sum + Number(item.quantity || 0), 0),
+    },
+  }
+
+  const payload = { data: [event], partner_agent: 'gizet_custom_checkout' }
+  if (process.env.META_TEST_EVENT_CODE) payload.test_event_code = process.env.META_TEST_EVENT_CODE
+
+  const response = await fetch(
+    `https://graph.facebook.com/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(token)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok || result.error) {
+    console.error('Meta Lead event failed:', result?.error?.message || response.status)
+    return { sent: false, eventId, error: result?.error?.message || `Meta returned ${response.status}` }
+  }
+  return { sent: true, eventId, eventsReceived: result.events_received || 0 }
 }
 
 function tagList(value) {
@@ -198,6 +268,7 @@ export async function POST(request) {
     deliveryType = 'inside',
     paymentPreference = 'cod',
     riskSignals = [],
+    metaTracking = {},
   } = body
 
   const existingCustomer = await findCustomerByPhone({
@@ -243,6 +314,10 @@ export async function POST(request) {
   addAttr('payment_mode', policy.mode)
   addAttr('payment_rule', policy.reason)
   addAttr('customer_trust', policy.trusted ? 'returning_or_approved' : 'new_or_unverified')
+  addAttr('meta_event_id', metaTracking?.eventId)
+  addAttr('ad_id', metaTracking?.adId)
+  addAttr('adset_id', metaTracking?.adsetId)
+  addAttr('campaign_id', metaTracking?.campaignId)
 
   const tags = [
     utm_source ? `utm:${utm_source}` : '',
@@ -333,6 +408,23 @@ export async function POST(request) {
     }),
   })
 
+  let metaLead = { sent: false }
+  try {
+    metaLead = await sendMetaLead({
+      request,
+      order,
+      customer,
+      lineItems,
+      tracking: {
+        ...metaTracking,
+        landingPage: landing_page,
+      },
+    })
+  } catch (metaError) {
+    console.error('Meta Lead request failed:', metaError)
+    metaLead = { sent: false, error: metaError instanceof Error ? metaError.message : 'Unknown Meta error' }
+  }
+
   if (NOTION_TOKEN) {
     const utmNote = [
       utm_source   && `utm_source: ${utm_source}`,
@@ -370,6 +462,7 @@ export async function POST(request) {
       trustedCustomer: policy.trusted,
       reason: policy.reason,
     },
+    metaLead: { sent: metaLead.sent, eventId: metaLead.eventId || metaTracking?.eventId || '' },
     confirmUrl: `/pay-confirm.html`
       + `?order=${encodeURIComponent(order.name)}`
       + `&amount=${encodeURIComponent(order.total_price)}`
