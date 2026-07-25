@@ -41,9 +41,10 @@
       return;
     }
 
-    var proxy = document.createElement('button');
-    proxy.type = 'button';
-    proxy.className = 'cart__checkout-button';
+    // Use an href-only proxy. The legacy one-page checkout recognizes it,
+    // while the older theme-specific interceptor does not.
+    var proxy = document.createElement('a');
+    proxy.href = '/checkout';
     proxy.dataset.gizetCheckoutProxy = '1';
     proxy.hidden = true;
     document.body.appendChild(proxy);
@@ -77,7 +78,7 @@
   document.addEventListener('submit', interceptSubmit, true);
 
   var legacy = document.createElement('script');
-  legacy.src = '/gizet-onepage-checkout.js?__gizet_legacy=1&v=20260725-2';
+  legacy.src = 'https://checkout.gizet.co/gizet-onepage-checkout.js?__gizet_legacy=1&v=20260725-3';
   legacy.async = false;
   legacy.onload = function () {
     legacyReady = true;
