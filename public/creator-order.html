@@ -27,6 +27,15 @@
   <main>
     <div id="gizet-checkout-status">Loading your Gizet order…</div>
   </main>
+  <script>
+    // Multi-item carts are passed in the URL hash so the hosting server never
+    // receives an oversized query string. Convert it locally for the existing
+    // checkout script without making another network request.
+    if (!window.location.search && window.location.hash.length > 1) {
+      var creatorCheckoutHash = window.location.hash.slice(1);
+      window.history.replaceState(null, '', window.location.pathname + '?' + creatorCheckoutHash);
+    }
+  </script>
   <script src="/gizet-onepage-checkout.js"></script>
   <script src="/gizet-creator-checkout.js"></script>
 </body>
