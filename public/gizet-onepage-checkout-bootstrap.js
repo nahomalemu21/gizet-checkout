@@ -41,10 +41,11 @@
       return;
     }
 
-    // Use an href-only proxy. The legacy one-page checkout recognizes it,
-    // while the older theme-specific interceptor does not.
-    var proxy = document.createElement('a');
-    proxy.href = '/checkout';
+    // The one-page checkout script listens for this cart button class and
+    // calls its internal openCart() function. No /checkout URL is created.
+    var proxy = document.createElement('button');
+    proxy.type = 'button';
+    proxy.className = 'cart__checkout-button';
     proxy.dataset.gizetCheckoutProxy = '1';
     proxy.hidden = true;
     document.body.appendChild(proxy);
@@ -78,7 +79,7 @@
   document.addEventListener('submit', interceptSubmit, true);
 
   var legacy = document.createElement('script');
-  legacy.src = 'https://checkout.gizet.co/gizet-onepage-checkout.js?__gizet_legacy=1&v=20260725-3';
+  legacy.src = 'https://checkout.gizet.co/gizet-onepage-checkout.js?__gizet_legacy=1&v=20260726-direct-cart-1';
   legacy.async = false;
   legacy.onload = function () {
     legacyReady = true;
