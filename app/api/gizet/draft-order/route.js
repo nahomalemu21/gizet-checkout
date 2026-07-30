@@ -281,7 +281,7 @@ async function createNotionRow({ orderNumber, fullName, phone, totalPrice, utmNo
     'Total Price ':  { number: totalPrice ? Number(totalPrice) : null },
     'Shopify Order': { rich_text: [{ text: { content: orderNumber } }] },
     Status:          { status: { name: 'Not Contacted' } },
-    'Call By':       { date: { start: callBy } },
+    'Reminder ':     { date: { start: callBy } },
   }
   if (utmNote) properties['Note '] = { rich_text: [{ text: { content: utmNote } }] }
 
