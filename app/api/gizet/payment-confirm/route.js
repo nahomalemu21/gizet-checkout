@@ -133,7 +133,7 @@ async function findNotionRowByOrder(orderNumber, token) {
 async function updateNotionRow(pageId, { receiptUrl, phone, token }) {
   const properties = {
     Status: { status: { name: 'Follow up' } },
-    'Call By': { date: null },
+    'Reminder ': { date: null },
   }
   if (receiptUrl) properties['Receipt URL'] = { url: receiptUrl }
   if (phone) properties['Phone Number '] = { phone_number: phone }
@@ -157,7 +157,7 @@ async function createNotionRow({ orderNumber, phone, totalPrice, receiptUrl, tok
     'Phone Number ': { phone_number: phone || null },
     Status: { status: { name: 'Follow up' } },
     'Shopify Order': { rich_text: [{ text: { content: orderNumber } }] },
-    'Call By': { date: null },
+    'Reminder ': { date: null },
   }
   if (totalPrice) properties['Total Price '] = { number: Number(totalPrice) }
   if (receiptUrl) properties['Receipt URL'] = { url: receiptUrl }
