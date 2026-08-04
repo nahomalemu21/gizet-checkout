@@ -117,6 +117,7 @@ async function uploadAttachment(file) {
   return {
     name: cleanText(file.name, 200) || `gizet-feedback-${Date.now()}`,
     url: result.secure_url,
+    contentType: file.type,
   }
 }
 
@@ -151,6 +152,33 @@ async function createNotionFeedback({ token, userType, category, details, phone,
     }
   }
 
+  const page = {
+    parent: { database_id: GIZET_FEEDBACK_DB_ID },
+    properties,
+  }
+
+  if (attachment?.contentType?.startsWith('image/')) {
+    page.cover = { type: 'external', external: { url: attachment.url } }
+    page.children = [
+      {
+        object: 'block',
+        type: 'heading_2',
+        heading_2: {
+          rich_text: [{ type: 'text', text: { content: 'Customer upload' } }],
+        },
+      },
+      {
+        object: 'block',
+        type: 'image',
+        image: {
+          type: 'external',
+          external: { url: attachment.url },
+          caption: [{ type: 'text', text: { content: attachment.name } }],
+        },
+      },
+    ]
+  }
+
   const response = await fetch('https://api.notion.com/v1/pages', {
     method: 'POST',
     headers: {
@@ -158,10 +186,7 @@ async function createNotionFeedback({ token, userType, category, details, phone,
       'Notion-Version': '2022-06-28',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      parent: { database_id: GIZET_FEEDBACK_DB_ID },
-      properties,
-    }),
+    body: JSON.stringify(page),
   })
 
   if (!response.ok) {
